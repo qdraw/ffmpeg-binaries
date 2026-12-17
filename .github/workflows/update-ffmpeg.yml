@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           # PAT (not GITHUB_TOKEN) so the PR it opens triggers the build workflow.
-          token: ${{ secrets.UPDATE_PAT }}
+          token: ${{ secrets.FFMPEG_BINARIES_UPDATE_PAT }}
 
       - name: Find latest stable FFmpeg tag
         id: latest
@@ -41,7 +41,7 @@ jobs:
       - name: Open PR
         if: steps.latest.outputs.update == 'true'
         env:
-          GH_TOKEN: ${{ secrets.UPDATE_PAT }}
+          GH_TOKEN: ${{ secrets.FFMPEG_BINARIES_UPDATE_PAT }}
           LATEST: ${{ steps.latest.outputs.latest }}
         run: |
           branch="update-ffmpeg-$LATEST"

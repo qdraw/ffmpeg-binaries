@@ -17,7 +17,7 @@ manually (Actions → Build FFmpeg → Run workflow) with an optional FFmpeg tag
 
 ## Required setup
 
-### Secret: `UPDATE_PAT` (required for automatic updates)
+### Secret: `FFMPEG_BINARIES_UPDATE_PAT` (required for automatic updates)
 
 Pull requests and pushes made with the default `GITHUB_TOKEN` do **not** trigger other workflows,
 so the update PR would never get its build. The update workflow therefore needs a personal token.
@@ -34,7 +34,7 @@ Personal access tokens → Fine-grained tokens):
 - Set an expiry (e.g. 1 year) and put a reminder in your calendar; when it expires the weekly
   job fails.
 
-Store it as a repository secret named `UPDATE_PAT` (Settings → Secrets and variables → Actions).
+Store it as a repository secret named `FFMPEG_BINARIES_UPDATE_PAT` (Settings → Secrets and variables → Actions).
 Alternatively use a GitHub App token with the same permissions.
 
 ### Tokens that need no setup
