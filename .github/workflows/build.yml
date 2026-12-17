@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       ffmpeg_ref:
-        description: "FFmpeg git tag to build (empty = use FFMPEG_VERSION file)"
+        description: "FFmpeg version to build, e.g. v7.1.1 (empty = use FFMPEG_VERSION file)"
         required: false
         default: ""
   pull_request:
@@ -23,23 +23,26 @@ jobs:
   version:
     runs-on: ubuntu-latest
     outputs:
-      ref: ${{ steps.v.outputs.ref }}
+      ref: ${{ steps.v.outputs.ref }}         # display version, e.g. v7.1.1
+      ffmpeg_tag: ${{ steps.v.outputs.tag }}  # FFmpeg's own git tag, e.g. n7.1.1
     steps:
       - uses: actions/checkout@v4
       - id: v
         env:
           INPUT_REF: ${{ inputs.ffmpeg_ref }}
         run: |
-          ref="${INPUT_REF:-$(tr -d '[:space:]' < FFMPEG_VERSION)}"
-          echo "Building FFmpeg $ref"
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          raw="${INPUT_REF:-$(tr -d '[:space:]' < FFMPEG_VERSION)}"
+          num="${raw#[nv]}"   # accept v7.1.1 or n7.1.1
+          echo "Building FFmpeg v$num (git tag n$num)"
+          echo "ref=v$num" >> "$GITHUB_OUTPUT"
+          echo "tag=n$num" >> "$GITHUB_OUTPUT"
 
   build:
     name: ${{ matrix.target }}
     needs: version
     runs-on: ${{ matrix.runner }}
     env:
-      FFMPEG_REF: ${{ needs.version.outputs.ref }}
+      FFMPEG_REF: ${{ needs.version.outputs.ffmpeg_tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -203,9 +206,9 @@ jobs:
         shell: bash
         run: scripts/smoke-test.sh "bin/ffmpeg-${{ matrix.target }}" ${{ matrix.prefix }}
 
-  # Publishes on tag pushes (v*) and on master pushes whose FFmpeg version has no release yet.
+  # Publishes a release for v* tag pushes (v<version>, created by tag-release.yml, or manual).
   release:
-    if: github.event_name == 'push'
+    if: startsWith(github.ref, 'refs/tags/')
     needs: [version, build, test]
     runs-on: ubuntu-latest
     permissions:
@@ -213,26 +216,12 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - id: tag
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            tag="$GITHUB_REF_NAME"
-          else
-            tag="ffmpeg-${{ needs.version.outputs.ref }}"
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $tag already exists, skipping"
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.tag.outputs.exists != 'true'
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
-      - if: steps.tag.outputs.exists != 'true'
-        run: |
-          gh release create "${{ steps.tag.outputs.tag }}" dist/* \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "FFmpeg ${{ needs.version.outputs.ref }} (${{ steps.tag.outputs.tag }})" \
+      - run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "FFmpeg ${{ needs.version.outputs.ref }} ($GITHUB_REF_NAME)" \
             --notes "Minimal FFmpeg ${{ needs.version.outputs.ref }} builds. Verify with the .sha256 files."

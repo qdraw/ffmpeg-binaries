@@ -20,16 +20,18 @@ jobs:
       - name: Find latest stable FFmpeg tag
         id: latest
         env:
-          # Optional repo variable to stay on one line, e.g. "n7.1" or "n7". Empty = any stable.
+          # Optional repo variable to stay on one line, e.g. "v7.1" or "v7". Empty = any stable.
           TRACK: ${{ vars.FFMPEG_TRACK }}
         run: |
+          track="${TRACK#[nv]}"
           latest=$(git ls-remote --tags --refs https://git.ffmpeg.org/ffmpeg.git 'refs/tags/n*' \
             | sed 's#.*refs/tags/##' \
             | grep -E '^n[0-9]+\.[0-9]+(\.[0-9]+)?$' \
-            | { if [ -n "$TRACK" ]; then grep -E "^${TRACK}(\.|$)"; else cat; fi; } \
+            | { if [ -n "$TRACK" ]; then grep -E "^n${track}(\.|$)"; else cat; fi; } \
             | sort -V | tail -n1)
           [ -n "$latest" ] || { echo "::error::no stable tag found"; exit 1; }
-          current=$(tr -d '[:space:]' < FFMPEG_VERSION)
+          latest="v${latest#n}"   # n7.1.1 -> v7.1.1
+          current="v$(tr -d '[:space:]' < FFMPEG_VERSION | sed 's/^[nv]//')"
           echo "current=$current latest=$latest"
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
           # Only bump forward.
