@@ -32,7 +32,7 @@ jobs:
             packages: nasm
             platform_args: >-
               --extra-cflags="-fstack-protector-strong -D_FORTIFY_SOURCE=2"
-              --extra-ldflags="-Wl,-z,relro,-z,now"
+              --extra-ldflags="-static -Wl,-z,relro,-z,now"
             strip: strip
             out: ffmpeg
 
@@ -43,7 +43,7 @@ jobs:
               --enable-cross-compile --target-os=linux --arch=aarch64
               --cross-prefix=aarch64-linux-gnu-
               --extra-cflags="-fstack-protector-strong -D_FORTIFY_SOURCE=2"
-              --extra-ldflags="-Wl,-z,relro,-z,now"
+              --extra-ldflags="-static -Wl,-z,relro,-z,now"
             strip: aarch64-linux-gnu-strip
             out: ffmpeg
 
@@ -54,7 +54,7 @@ jobs:
               --enable-cross-compile --target-os=linux --arch=arm
               --cross-prefix=arm-linux-gnueabihf-
               --extra-cflags="-fstack-protector-strong -D_FORTIFY_SOURCE=2"
-              --extra-ldflags="-Wl,-z,relro,-z,now"
+              --extra-ldflags="-static -Wl,-z,relro,-z,now"
             strip: arm-linux-gnueabihf-strip
             out: ffmpeg
 
@@ -62,7 +62,8 @@ jobs:
             runner: macos-latest
             packages: ""
             platform_args: >-
-              --extra-cflags="-fstack-protector-strong -D_FORTIFY_SOURCE=2"
+              --extra-cflags="-mmacosx-version-min=11.0 -fstack-protector-strong -D_FORTIFY_SOURCE=2"
+              --extra-ldflags="-mmacosx-version-min=11.0"
             strip: strip
             out: ffmpeg
 
@@ -73,8 +74,8 @@ jobs:
             platform_args: >-
               --enable-cross-compile --target-os=darwin --arch=x86_64
               --cc="clang -arch x86_64"
-              --extra-cflags="-fstack-protector-strong -D_FORTIFY_SOURCE=2"
-              --extra-ldflags="-arch x86_64"
+              --extra-cflags="-mmacosx-version-min=10.15 -fstack-protector-strong -D_FORTIFY_SOURCE=2"
+              --extra-ldflags="-arch x86_64 -mmacosx-version-min=10.15"
             strip: strip
             out: ffmpeg
 
@@ -131,6 +132,23 @@ jobs:
           cp ffmpeg-src/${{ matrix.out }} "dist/ffmpeg-${{ matrix.target }}"
           file "dist/ffmpeg-${{ matrix.target }}" || true
           cd dist && (sha256sum "ffmpeg-${{ matrix.target }}" 2>/dev/null || shasum -a 256 "ffmpeg-${{ matrix.target }}") > "ffmpeg-${{ matrix.target }}.sha256"
+
+      - name: Verify linkage
+        shell: bash
+        run: |
+          f="dist/ffmpeg-${{ matrix.target }}"
+          case "${{ matrix.target }}" in
+            linux-*)
+              readelf -d "$f" || true
+              if readelf -d "$f" | grep -q NEEDED; then echo "::error::binary is not fully static"; exit 1; fi ;;
+            macos-*)
+              otool -L "$f"
+              if otool -L "$f" | tail -n +2 | grep -vE '/usr/lib/libSystem\.B\.dylib'; then echo "::error::unexpected dylib"; exit 1; fi
+              otool -l "$f" | grep -A4 -E 'LC_BUILD_VERSION|LC_VERSION_MIN' ;;
+            windows-*)
+              x86_64-w64-mingw32-objdump -p "$f" | grep "DLL Name" | tee dlls.txt
+              if grep -viE 'DLL Name: (kernel32|msvcrt|advapi32|shell32|user32|ws2_32|bcrypt|ucrtbase|api-ms-win-crt-[a-z0-9-]+)\.dll' dlls.txt; then echo "::error::unexpected DLL"; exit 1; fi ;;
+          esac
 
       - name: Smoke test (native targets)
         if: matrix.target == 'linux-x64' || matrix.target == 'macos-arm64'
