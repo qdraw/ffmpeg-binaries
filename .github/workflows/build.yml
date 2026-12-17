@@ -167,20 +167,46 @@ jobs:
               if grep -viE 'DLL Name: (kernel32|msvcrt|advapi32|shell32|user32|ws2_32|bcrypt|ucrtbase|api-ms-win-crt-[a-z0-9-]+)\.dll' dlls.txt; then echo "::error::unexpected DLL"; exit 1; fi ;;
           esac
 
-      - name: Smoke test (native targets)
-        if: matrix.target == 'linux-x64' || matrix.target == 'macos-arm64'
-        run: ./dist/ffmpeg-${{ matrix.target }} -hide_banner -version
-
       - uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
+  # Run the produced binaries natively (macOS x64 via Rosetta, Windows exe on a Windows runner).
+  test:
+    name: test ${{ matrix.target }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64, runner: ubuntu-latest, prefix: "" }
+          - { target: macos-arm64, runner: macos-latest, prefix: "" }
+          - { target: macos-x64, runner: macos-latest, prefix: "arch -x86_64" }
+          - { target: windows-x64.exe, runner: windows-latest, prefix: "" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-${{ matrix.target }}
+          path: bin
+      - name: Make executable
+        shell: bash
+        run: chmod +x bin/ffmpeg-${{ matrix.target }}
+      - name: Install Rosetta
+        if: matrix.target == 'macos-x64'
+        run: |
+          arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+      - name: Smoke test
+        shell: bash
+        run: scripts/smoke-test.sh "bin/ffmpeg-${{ matrix.target }}" ${{ matrix.prefix }}
+
   # Publishes on tag pushes (v*) and on master pushes whose FFmpeg version has no release yet.
   release:
     if: github.event_name == 'push'
-    needs: [version, build]
+    needs: [version, build, test]
     runs-on: ubuntu-latest
     permissions:
       contents: write
