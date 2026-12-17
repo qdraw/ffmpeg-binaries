@@ -1,0 +1,59 @@
+name: Update FFmpeg version
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # PAT (not GITHUB_TOKEN) so the PR it opens triggers the build workflow.
+          token: ${{ secrets.UPDATE_PAT }}
+
+      - name: Find latest stable FFmpeg tag
+        id: latest
+        env:
+          # Optional repo variable to stay on one line, e.g. "n7.1" or "n7". Empty = any stable.
+          TRACK: ${{ vars.FFMPEG_TRACK }}
+        run: |
+          latest=$(git ls-remote --tags --refs https://git.ffmpeg.org/ffmpeg.git 'refs/tags/n*' \
+            | sed 's#.*refs/tags/##' \
+            | grep -E '^n[0-9]+\.[0-9]+(\.[0-9]+)?$' \
+            | { if [ -n "$TRACK" ]; then grep -E "^${TRACK}(\.|$)"; else cat; fi; } \
+            | sort -V | tail -n1)
+          [ -n "$latest" ] || { echo "::error::no stable tag found"; exit 1; }
+          current=$(tr -d '[:space:]' < FFMPEG_VERSION)
+          echo "current=$current latest=$latest"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          # Only bump forward.
+          newest=$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -n1)
+          if [ "$latest" != "$current" ] && [ "$newest" = "$latest" ]; then
+            echo "update=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open PR
+        if: steps.latest.outputs.update == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.UPDATE_PAT }}
+          LATEST: ${{ steps.latest.outputs.latest }}
+        run: |
+          branch="update-ffmpeg-$LATEST"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            echo "Branch $branch already exists, skipping"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          echo "$LATEST" > FFMPEG_VERSION
+          git commit -am "Update FFmpeg to $LATEST"
+          git push origin "$branch"
+          gh pr create --base "${{ github.event.repository.default_branch }}" --head "$branch" \
+            --title "Update FFmpeg to $LATEST" \
+            --body "Automated bump of \`FFMPEG_VERSION\` to \`$LATEST\`. All targets are built on this PR; merging publishes release \`ffmpeg-$LATEST\`."

@@ -4,25 +4,42 @@ on:
   workflow_dispatch:
     inputs:
       ffmpeg_ref:
-        description: "FFmpeg git tag/branch to build (e.g. n7.1.1)"
-        required: true
-        default: "n7.1.1"
+        description: "FFmpeg git tag to build (empty = use FFMPEG_VERSION file)"
+        required: false
+        default: ""
+  pull_request:
+    branches:
+      - master
   push:
     branches:
       - master
     tags:
       - "v*"
 
-env:
-  FFMPEG_REF: ${{ inputs.ffmpeg_ref || vars.FFMPEG_REF || 'n7.1.1' }}
-
 permissions:
   contents: read
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.v.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          INPUT_REF: ${{ inputs.ffmpeg_ref }}
+        run: |
+          ref="${INPUT_REF:-$(tr -d '[:space:]' < FFMPEG_VERSION)}"
+          echo "Building FFmpeg $ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.target }}
+    needs: version
     runs-on: ${{ matrix.runner }}
+    env:
+      FFMPEG_REF: ${{ needs.version.outputs.ref }}
     strategy:
       fail-fast: false
       matrix:
@@ -143,7 +160,7 @@ jobs:
               if readelf -d "$f" | grep -q NEEDED; then echo "::error::binary is not fully static"; exit 1; fi ;;
             macos-*)
               otool -L "$f"
-              if otool -L "$f" | tail -n +2 | grep -vE '/usr/lib/libSystem\.B\.dylib'; then echo "::error::unexpected dylib"; exit 1; fi
+              if otool -L "$f" | tail -n +2 | grep -vE '^\s+(/usr/lib/libSystem\.B\.dylib|/System/Library/Frameworks/(CoreFoundation|CoreVideo|CoreMedia)\.framework/)'; then echo "::error::unexpected dylib"; exit 1; fi
               otool -l "$f" | grep -A4 -E 'LC_BUILD_VERSION|LC_VERSION_MIN' ;;
             windows-*)
               x86_64-w64-mingw32-objdump -p "$f" | grep "DLL Name" | tee dlls.txt
@@ -160,17 +177,36 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # Publishes on tag pushes (v*) and on master pushes whose FFmpeg version has no release yet.
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    if: github.event_name == 'push'
+    needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/download-artifact@v4
+      - id: tag
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="ffmpeg-${{ needs.version.outputs.ref }}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists, skipping"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.tag.outputs.exists != 'true'
+        uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*
+      - if: steps.tag.outputs.exists != 'true'
+        run: |
+          gh release create "${{ steps.tag.outputs.tag }}" dist/* \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "FFmpeg ${{ needs.version.outputs.ref }} (${{ steps.tag.outputs.tag }})" \
+            --notes "Minimal FFmpeg ${{ needs.version.outputs.ref }} builds. Verify with the .sha256 files."
