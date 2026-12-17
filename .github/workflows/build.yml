@@ -1,0 +1,158 @@
+name: Build FFmpeg
+
+on:
+  workflow_dispatch:
+    inputs:
+      ffmpeg_ref:
+        description: "FFmpeg git tag/branch to build (e.g. n7.1.1)"
+        required: true
+        default: "n7.1.1"
+  push:
+    branches:
+      - master
+    tags:
+      - "v*"
+
+env:
+  FFMPEG_REF: ${{ inputs.ffmpeg_ref || vars.FFMPEG_REF || 'n7.1.1' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-latest
+            packages: nasm
+            platform_args: >-
+              --extra-cflags="-fstack-protector-strong -D_FORTIFY_SOURCE=2"
+              --extra-ldflags="-Wl,-z,relro,-z,now"
+            strip: strip
+            out: ffmpeg
+
+          - target: linux-arm64
+            runner: ubuntu-latest
+            packages: gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+            platform_args: >-
+              --enable-cross-compile --target-os=linux --arch=aarch64
+              --cross-prefix=aarch64-linux-gnu-
+              --extra-cflags="-fstack-protector-strong -D_FORTIFY_SOURCE=2"
+              --extra-ldflags="-Wl,-z,relro,-z,now"
+            strip: aarch64-linux-gnu-strip
+            out: ffmpeg
+
+          - target: linux-armhf
+            runner: ubuntu-latest
+            packages: gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf
+            platform_args: >-
+              --enable-cross-compile --target-os=linux --arch=arm
+              --cross-prefix=arm-linux-gnueabihf-
+              --extra-cflags="-fstack-protector-strong -D_FORTIFY_SOURCE=2"
+              --extra-ldflags="-Wl,-z,relro,-z,now"
+            strip: arm-linux-gnueabihf-strip
+            out: ffmpeg
+
+          - target: macos-arm64
+            runner: macos-latest
+            packages: ""
+            platform_args: >-
+              --extra-cflags="-fstack-protector-strong -D_FORTIFY_SOURCE=2"
+            strip: strip
+            out: ffmpeg
+
+          # Cross-compiled from the arm64 runner (Intel macOS runners are being retired).
+          - target: macos-x64
+            runner: macos-latest
+            packages: nasm
+            platform_args: >-
+              --enable-cross-compile --target-os=darwin --arch=x86_64
+              --cc="clang -arch x86_64"
+              --extra-cflags="-fstack-protector-strong -D_FORTIFY_SOURCE=2"
+              --extra-ldflags="-arch x86_64"
+            strip: strip
+            out: ffmpeg
+
+          # Cross-compiled with mingw-w64, statically linked.
+          - target: windows-x64.exe
+            runner: ubuntu-latest
+            packages: gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nasm
+            platform_args: >-
+              --enable-cross-compile --target-os=mingw32 --arch=x86_64
+              --cross-prefix=x86_64-w64-mingw32-
+              --extra-ldflags="-static -Wl,--dynamicbase,--nxcompat"
+            strip: x86_64-w64-mingw32-strip
+            out: ffmpeg.exe
+
+    steps:
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends make pkg-config ${{ matrix.packages }}
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS' && matrix.packages != ''
+        run: brew install ${{ matrix.packages }}
+
+      - name: Fetch FFmpeg source
+        run: git clone --depth 1 --branch "$FFMPEG_REF" https://git.ffmpeg.org/ffmpeg.git ffmpeg-src
+
+      - name: Configure
+        working-directory: ffmpeg-src
+        run: |
+          ./configure \
+            --disable-everything --disable-network --disable-autodetect \
+            --disable-ffplay --disable-ffprobe --disable-doc --disable-debug \
+            --enable-protocol=file,pipe \
+            --enable-demuxer=mov,mpegts,mjpeg,mp3,aac,wav \
+            --enable-parser=h264,hevc,mpeg4video,mpegvideo,mjpeg,png,aac,aac_latm,mpegaudio \
+            --enable-decoder=h264,hevc,mpeg4,mpeg2video,mjpeg,png,bmp \
+            --enable-decoder=aac,aac_latm,alac,mp3,mp3float,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s32le,pcm_f32le \
+            --enable-encoder=mjpeg \
+            --enable-muxer=image2 \
+            --enable-filter=buffer,buffersink,abuffer,abuffersink,null,anull,scale,format,aformat,aresample,showwavespic \
+            --enable-small --enable-pic \
+            ${{ matrix.platform_args }}
+
+      - name: Build
+        working-directory: ffmpeg-src
+        run: make -j"$(getconf _NPROCESSORS_ONLN)" ffmpeg
+
+      - name: Package
+        run: |
+          mkdir dist
+          ${{ matrix.strip }} ffmpeg-src/${{ matrix.out }}
+          cp ffmpeg-src/${{ matrix.out }} "dist/ffmpeg-${{ matrix.target }}"
+          file "dist/ffmpeg-${{ matrix.target }}" || true
+          cd dist && (sha256sum "ffmpeg-${{ matrix.target }}" 2>/dev/null || shasum -a 256 "ffmpeg-${{ matrix.target }}") > "ffmpeg-${{ matrix.target }}.sha256"
+
+      - name: Smoke test (native targets)
+        if: matrix.target == 'linux-x64' || matrix.target == 'macos-arm64'
+        run: ./dist/ffmpeg-${{ matrix.target }} -hide_banner -version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
